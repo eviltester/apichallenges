@@ -139,6 +139,10 @@ public class PersistenceLayer implements AutoCloseable {
             }
 
             PersistenceResponse s3StoreChallenger = aws.saveChallengerStatus(data);
+            if (!s3StoreChallenger.isSuccess()) {
+                return s3StoreChallenger;
+            }
+
             PersistenceResponse s3StoreDatabase =
                     awsdb.saveDatabaseContent(data.getXChallenger(), databaseContents);
             return new PersistenceResponse()

@@ -29,6 +29,7 @@ public class AwsS3Storage
     private final boolean allowLoad;
     private final S3StorageConfig config;
     private final Clock clock;
+    private final S3FailureGate failureGate;
     private S3ObjectStore store;
 
     public AwsS3Storage(final boolean allowSave, final boolean allowLoad, final String awsBucket) {
@@ -58,11 +59,17 @@ public class AwsS3Storage
         this.config = config;
         this.store = store;
         this.clock = clock;
-        logger.debug(
-                "AWS S3 storage configured: allowSave={}, allowLoad={}, bucket={}, prefix={}",
+        this.failureGate = new S3FailureGate(clock);
+        logger.info(
+                "AWS S3 storage configured: allowSave={}, allowLoad={}, bucket={}, endpoint={}, "
+                        + "region={}, urlStyle={}, credentials={}, prefix={}",
                 allowSave,
                 allowLoad,
                 config.bucketName(),
+                config.endpoint(),
+                config.region(),
+                config.pathStyleAccess() ? "path" : "virtual-hosted",
+                config.hasStaticCredentials() ? "configured" : "default-provider",
                 config.managedPrefix());
     }
 
@@ -81,13 +88,17 @@ public class AwsS3Storage
             return failure("AWS S3 bucket name is not configured");
         }
 
+        if (failureGate.operationsDisabled()) {
+            return authenticationFailure();
+        }
+
         try {
             final String dataString = new Gson().toJson(data);
             objectStore().put(challengerKey(data.getXChallenger()), dataString, JSON_CONTENT_TYPE);
             updateActivityMarker(data.getXChallenger());
             return new PersistenceResponse().withSuccess(true);
         } catch (Exception e) {
-            logger.error("Error storing data to bucket for guid: {}", data.getXChallenger(), e);
+            recordFailure("saving challenger status", data.getXChallenger(), e);
             return failure("Error storing data to S3");
         }
     }
@@ -101,6 +112,10 @@ public class AwsS3Storage
 
         if (!config.hasBucketName()) {
             return failure("AWS S3 bucket name is not configured");
+        }
+
+        if (failureGate.operationsDisabled()) {
+            return authenticationFailure();
         }
 
         try {
@@ -123,7 +138,7 @@ public class AwsS3Storage
                     s3ObjectDetails -> response.withDatabaseContents(s3ObjectDetails.content()));
             return response;
         } catch (Exception e) {
-            logger.error("Error Reading Challenge Status From S3: {}", guid, e);
+            recordFailure("loading challenger status", guid, e);
             return failure("Error Reading Challenges Status from S3");
         }
     }
@@ -137,10 +152,14 @@ public class AwsS3Storage
             return false;
         }
 
+        if (failureGate.operationsDisabled()) {
+            return false;
+        }
+
         try {
             return firstExistingLastModified(challengerLoadKeys(guid)).isPresent();
         } catch (Exception e) {
-            logger.warn("Could not check S3 challenger status for guid: {}", guid, e);
+            recordFailure("checking challenger status", guid, e);
             return false;
         }
     }
@@ -156,6 +175,10 @@ public class AwsS3Storage
             return failure("AWS S3 bucket name is not configured");
         }
 
+        if (failureGate.operationsDisabled()) {
+            return authenticationFailure();
+        }
+
         try {
             objectStore()
                     .put(
@@ -165,7 +188,7 @@ public class AwsS3Storage
             updateActivityMarker(guid);
             return new PersistenceResponse().withSuccess(true);
         } catch (Exception e) {
-            logger.error("Error storing database content to bucket for guid: {}", guid, e);
+            recordFailure("saving database content", guid, e);
             return failure("Error storing database content to S3");
         }
     }
@@ -180,6 +203,10 @@ public class AwsS3Storage
             return failure("AWS S3 bucket name is not configured");
         }
 
+        if (failureGate.operationsDisabled()) {
+            return authenticationFailure();
+        }
+
         try {
             Optional<S3ObjectDetails> data = firstExistingObject(databaseLoadKeys(guid));
             if (data.isEmpty()) {
@@ -189,12 +216,16 @@ public class AwsS3Storage
                     .withSuccess(true)
                     .withDatabaseContents(data.get().content());
         } catch (Exception e) {
-            logger.error("Error reading database content from bucket for guid: {}", guid, e);
+            recordFailure("loading database content", guid, e);
             return failure("Error reading database content from S3");
         }
     }
 
     public void cleanupInactiveSessions(final Set<String> activeSessionIds) {
+        if (failureGate.operationsDisabled()) {
+            return;
+        }
+
         if (!config.cleanupEnabled()) {
             return;
         }
@@ -208,22 +239,28 @@ public class AwsS3Storage
         Set<String> activeIds =
                 activeSessionIds == null ? Set.of() : new HashSet<>(activeSessionIds);
 
-        for (SessionObjects session : sessionsFromManagedPrefix()) {
-            if (activeIds.contains(session.guid())) {
-                continue;
+        try {
+            for (SessionObjects session : sessionsFromManagedPrefix()) {
+                if (activeIds.contains(session.guid())) {
+                    continue;
+                }
+                if (isProtectedSinglePlayer(session.guid())) {
+                    continue;
+                }
+                Optional<Instant> lastActivity = session.lastActivity();
+                if (lastActivity.isPresent() && lastActivity.get().isBefore(cutoff)) {
+                    deleteSession(session.guid());
+                }
             }
-            if (isProtectedSinglePlayer(session.guid())) {
-                continue;
-            }
-            Optional<Instant> lastActivity = session.lastActivity();
-            if (lastActivity.isPresent() && lastActivity.get().isBefore(cutoff)) {
-                deleteSession(session.guid());
-            }
+        } catch (Exception e) {
+            recordFailure("cleaning inactive sessions", "", e);
         }
     }
 
     public boolean cleanupEnabled() {
-        return config.cleanupEnabled() && config.hasBucketName();
+        return config.cleanupEnabled()
+                && config.hasBucketName()
+                && !failureGate.operationsDisabled();
     }
 
     public Duration cleanupInterval() {
@@ -344,6 +381,44 @@ public class AwsS3Storage
 
     private PersistenceResponse failure(final String message) {
         return new PersistenceResponse().withSuccess(false).withErrorMessage(message);
+    }
+
+    private PersistenceResponse authenticationFailure() {
+        return failure("S3 persistence is disabled until restart after an authentication failure");
+    }
+
+    private void recordFailure(
+            final String operation, final String guid, final Exception exception) {
+        S3FailureGate.FailureDecision decision = failureGate.register(exception);
+        if (!decision.shouldLog()) {
+            return;
+        }
+
+        if (decision.operationsDisabled()) {
+            logger.error(
+                    "Disabling S3 persistence until restart after {} failed for guid {}: "
+                            + "errorCode={}, status={}, requestId={}, bucket={}, endpoint={}, "
+                            + "region={}, urlStyle={}. Verify the Railway BUCKET, ENDPOINT, REGION, "
+                            + "ACCESS_KEY_ID and SECRET_ACCESS_KEY references and the bucket URL "
+                            + "style.",
+                    operation,
+                    guid,
+                    decision.errorCode(),
+                    decision.statusCode(),
+                    decision.requestId(),
+                    config.bucketName(),
+                    config.endpoint(),
+                    config.region(),
+                    config.pathStyleAccess() ? "path" : "virtual-hosted");
+            return;
+        }
+
+        logger.error(
+                "S3 operation failed while {} for guid {} ({} similar failures suppressed)",
+                operation,
+                guid,
+                decision.suppressedFailures(),
+                exception);
     }
 
     private static S3StorageConfig withLegacyBucket(

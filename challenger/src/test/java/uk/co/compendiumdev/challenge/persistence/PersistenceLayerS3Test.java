@@ -125,6 +125,21 @@ public class PersistenceLayerS3Test {
     }
 
     @Test
+    void failedChallengerWriteDoesNotAttemptDatabaseWrite() {
+        FailFirstPutStore store = new FailFirstPutStore();
+        PersistenceLayer layer =
+                new PersistenceLayer(PersistenceLayer.StorageType.CLOUD, cloudEnvironment(), store);
+        ChallengerAuthData challenger = new ChallengerAuthData(Arrays.asList(CHALLENGE.values()));
+        completeChallenges(challenger, 10);
+
+        PersistenceResponse saved = layer.saveChallengerStatus(challenger, "{\"todos\":[]}");
+
+        Assertions.assertFalse(saved.isSuccess());
+        Assertions.assertEquals(1, store.putCalls);
+        layer.close();
+    }
+
+    @Test
     void localPersistenceStillSavesBeforeCompletedChallengeThreshold() {
         PersistenceLayer layer = new PersistenceLayer(PersistenceLayer.StorageType.LOCAL);
         ChallengerAuthData challenger = new ChallengerAuthData(Arrays.asList(CHALLENGE.values()));
@@ -190,5 +205,18 @@ public class PersistenceLayerS3Test {
         File folder = new File(System.getProperty("user.dir"), "challengersessions");
         new File(folder, guid + ".data.txt").delete();
         new File(folder, guid + ".content.txt").delete();
+    }
+
+    private static final class FailFirstPutStore extends FakeS3ObjectStore {
+        private int putCalls;
+
+        @Override
+        public void put(final String key, final String content, final String contentType) {
+            putCalls++;
+            if (putCalls == 1) {
+                throw new IllegalStateException("S3 unavailable");
+            }
+            super.put(key, content, contentType);
+        }
     }
 }

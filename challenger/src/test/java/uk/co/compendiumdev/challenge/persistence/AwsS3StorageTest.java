@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import uk.co.compendiumdev.challenge.CHALLENGE;
 import uk.co.compendiumdev.challenge.ChallengerAuthData;
 import uk.co.compendiumdev.challenge.challengers.Challengers;
@@ -132,6 +134,24 @@ public class AwsS3StorageTest {
         Assertions.assertTrue(store.contains(managedKey(guid, ".activity.txt")));
     }
 
+    @Test
+    void authenticationFailureStopsFurtherS3CallsUntilRestart() {
+        AuthenticationFailureStore store = new AuthenticationFailureStore();
+        AwsS3Storage storage = storage(store, NOW);
+        ChallengerAuthData challenger = challenger();
+
+        PersistenceResponse first = storage.saveChallengerStatus(challenger);
+        PersistenceResponse second =
+                storage.saveDatabaseContent(challenger.getXChallenger(), "{\"todos\":[]}");
+        PersistenceResponse third = storage.saveChallengerStatus(challenger);
+
+        Assertions.assertFalse(first.isSuccess());
+        Assertions.assertFalse(second.isSuccess());
+        Assertions.assertFalse(third.isSuccess());
+        Assertions.assertTrue(second.getErrorMessage().contains("disabled until restart"));
+        Assertions.assertEquals(1, store.putCalls);
+    }
+
     private static AwsS3Storage storage(final FakeS3ObjectStore store, final Instant now) {
         return new AwsS3Storage(
                 true,
@@ -147,5 +167,25 @@ public class AwsS3StorageTest {
 
     private static String managedKey(final String guid, final String suffix) {
         return S3StorageConfig.DEFAULT_PREFIX + guid + suffix;
+    }
+
+    private static final class AuthenticationFailureStore extends FakeS3ObjectStore {
+        private int putCalls;
+
+        @Override
+        public void put(final String key, final String content, final String contentType) {
+            putCalls++;
+            S3Exception.Builder builder = S3Exception.builder();
+            builder.message("The request signature does not match");
+            builder.statusCode(403);
+            builder.requestId("request-123");
+            builder.awsErrorDetails(
+                    AwsErrorDetails.builder()
+                            .errorCode("SignatureDoesNotMatch")
+                            .errorMessage("The request signature does not match")
+                            .serviceName("S3")
+                            .build());
+            throw (S3Exception) builder.build();
+        }
     }
 }
