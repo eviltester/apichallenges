@@ -99,6 +99,45 @@ The GitHub Actions Docker workflow builds and smoke-tests the image. On `master`
 `main`, and version tags it can push to Docker Hub when `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` repository secrets are configured.
 
+## Memory and Session Cleanup
+
+In multiplayer mode, a background task removes expired challenger sessions and
+their associated in-memory databases every 10 minutes. The first sweep runs
+10 minutes after startup, independently of incoming requests or S3 persistence.
+Single-player mode does not start this task.
+
+Override the interval with a positive whole number of minutes:
+
+```text
+API_CHALLENGES_SESSION_CLEANUP_INTERVAL_MINUTES=5
+```
+
+If the variable is absent, the interval is 10 minutes. Invalid values (including
+empty, zero, negative, or overflowing values) log a warning and use 10 minutes.
+This changes the sweep interval, not the 10-minute inactivity timeout. With the
+default interval, an idle session can remain in memory for approximately
+20 minutes; existing request-triggered cleanup can remove it sooner. The sweep
+does not delete saved sessions from disk or S3. It stops before the application's
+databases are closed.
+
+Both API Challenges Docker images include these JVM defaults:
+
+```text
+JAVA_TOOL_OPTIONS=-Xms128m -Xmx768m -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000
+```
+
+This starts the heap at 128 MB, limits it to 768 MB, and enables G1 periodic
+collection after at least 60 seconds without a collection. Periodic collection
+gives G1 opportunities to return unused heap memory to the operating system.
+The heap limit is not a total process memory limit: native buffers, thread stacks,
+and other JVM memory need additional headroom.
+
+Set `JAVA_TOOL_OPTIONS` in the Railway service variables or pass it with
+`docker run -e JAVA_TOOL_OPTIONS="..."` to replace the image defaults. When running
+the jar directly, set the same environment variable in the launching shell.
+Check memory usage and response times under representative load before reducing
+the heap limit further.
+
 ## Railway S3 Persistence
 
 API Challenges can persist multiplayer challenger progress and per-session todo

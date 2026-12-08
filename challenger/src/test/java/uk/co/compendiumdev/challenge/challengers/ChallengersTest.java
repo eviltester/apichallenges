@@ -2,6 +2,12 @@ package uk.co.compendiumdev.challenge.challengers;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import uk.co.compendiumdev.challenge.CHALLENGE;
@@ -59,5 +65,65 @@ public class ChallengersTest {
 
         Assertions.assertNotNull(challengers.getChallenger(guid));
         Assertions.assertTrue(erModel.getDatabaseNames().contains(guid));
+    }
+
+    @Test
+    void refreshDuringExpiryScanPreservesTheSessionAndDatabase() throws Exception {
+        CountDownLatch expiryRead = new CountDownLatch(1);
+        CountDownLatch continueSweep = new CountDownLatch(1);
+        AtomicBoolean firstRead = new AtomicBoolean(true);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (EntityRelModel model = new EntityRelModel()) {
+            Challengers challengers = new Challengers(model, Arrays.asList(CHALLENGE.values()));
+            challengers.setMultiPlayerMode();
+            ChallengerAuthData challenger =
+                    new ChallengerAuthData(challengers.getDefinedChallenges()) {
+                        @Override
+                        public long expiresAt() {
+                            long expiry = super.expiresAt();
+                            if (firstRead.compareAndSet(true, false)) {
+                                expiryRead.countDown();
+                                try {
+                                    if (!continueSweep.await(5, TimeUnit.SECONDS)) {
+                                        throw new IllegalStateException(
+                                                "Timed out waiting for refresh");
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new IllegalStateException(e);
+                                }
+                            }
+                            return expiry;
+                        }
+                    };
+            challengers.put(challenger);
+            String guid = challenger.getXChallenger();
+            model.createInstanceDatabaseIfNotExisting(guid);
+            challenger.setAsExpired();
+
+            Future<?> sweep = executor.submit(challengers::purgeOldAuthData);
+            Assertions.assertTrue(expiryRead.await(5, TimeUnit.SECONDS));
+            Assertions.assertSame(challenger, challengers.getChallenger(guid));
+            continueSweep.countDown();
+            sweep.get(5, TimeUnit.SECONDS);
+
+            Assertions.assertTrue(challengers.inMemory(guid));
+            Assertions.assertNotNull(model.getStore(guid));
+        } finally {
+            continueSweep.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void singlePlayerSessionIsNeverPurged() {
+        Challengers challengers = new Challengers(null, Arrays.asList(CHALLENGE.values()));
+        ChallengerAuthData singlePlayer = challengers.SINGLE_PLAYER;
+        singlePlayer.setAsExpired();
+
+        challengers.purgeOldAuthData();
+
+        Assertions.assertSame(
+                singlePlayer, challengers.getChallenger(Challengers.SINGLE_PLAYER_GUID));
     }
 }

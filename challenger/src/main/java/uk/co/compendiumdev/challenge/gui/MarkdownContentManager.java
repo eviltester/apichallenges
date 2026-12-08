@@ -4,6 +4,8 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -126,8 +128,6 @@ public class MarkdownContentManager {
     public String getHtmlVersionOfMarkdownContent(
             String contentFolder, String contentPath, Map<String, String> params) {
 
-        InputStream inputStream = getResourceAsStream(contentFolder + contentPath + ".md");
-
         String[] breadcrumbs =
                 Arrays.stream(contentPath.split("/"))
                         .filter(item -> item != null && !item.isEmpty())
@@ -142,7 +142,6 @@ public class MarkdownContentManager {
         // parse this html and output
         Parser parser = Parser.builder().extensions(extensions).build();
 
-        BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream));
         String line;
 
         List<String> mdheaders = new ArrayList<>();
@@ -158,7 +157,11 @@ public class MarkdownContentManager {
         String firstYouTubeVideoId = "";
         boolean liveRequestWidgetUsed = false;
 
-        try {
+        try (BufferedReader reader =
+                new BufferedReader(
+                        new InputStreamReader(
+                                getResourceAsStream(contentFolder + contentPath + ".md"),
+                                StandardCharsets.UTF_8))) {
             while ((line = reader.readLine()) != null) {
 
                 if (line.equals("---") && state.equals("EXPECTING_HEADER")) {
@@ -1046,9 +1049,14 @@ public class MarkdownContentManager {
     }
 
     private String getResourceAsString(String fileName) {
-        return new BufferedReader(new InputStreamReader(getResourceAsStream(fileName)))
-                .lines()
-                .collect(Collectors.joining("\n"));
+        try (BufferedReader reader =
+                new BufferedReader(
+                        new InputStreamReader(
+                                getResourceAsStream(fileName), StandardCharsets.UTF_8))) {
+            return reader.lines().collect(Collectors.joining("\n"));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to read resource " + fileName, e);
+        }
     }
 
     private String getEnvironmentOrDefault(final String envName, final String defaultValue) {

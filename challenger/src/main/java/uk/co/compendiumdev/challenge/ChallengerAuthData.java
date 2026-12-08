@@ -62,15 +62,15 @@ public class ChallengerAuthData {
         }
     }
 
-    public long getLastAccessed() {
+    public synchronized long getLastAccessed() {
         return this.lastAccessed;
     }
 
-    public long expiresAt() {
+    public synchronized long expiresAt() {
         return this.lastAccessed + expiresin;
     }
 
-    public void touch() {
+    public synchronized void touch() {
         lastAccessed = System.currentTimeMillis();
         expiresin = expiresin + extratime;
         if (expiresin > 600000) {
@@ -185,7 +185,7 @@ public class ChallengerAuthData {
         return tree.toString();
     }
 
-    public void setAsExpired() {
+    public synchronized void setAsExpired() {
         lastAccessed = lastAccessed - expiresin - expiresin;
     }
 }

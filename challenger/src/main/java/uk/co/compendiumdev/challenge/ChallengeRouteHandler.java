@@ -1,6 +1,7 @@
 package uk.co.compendiumdev.challenge;
 
 import uk.co.compendiumdev.challenge.challengehooks.*;
+import uk.co.compendiumdev.challenge.challengers.ChallengerSessionCleanup;
 import uk.co.compendiumdev.challenge.challengers.Challengers;
 import uk.co.compendiumdev.challenge.challenges.ChallengeDefinitions;
 import uk.co.compendiumdev.challenge.challengesrouting.*;
@@ -36,6 +37,7 @@ public class ChallengeRouteHandler {
     private boolean guiStayAlive;
     private DefaultGUIHTML guiTemplates;
     private SimulationRoutes simulationRoutes;
+    private ChallengerSessionCleanup sessionCleanup;
 
     // not needed when storing data
 
@@ -103,6 +105,10 @@ public class ChallengeRouteHandler {
         }
 
         this.guiTemplates = new DefaultGUIHTML();
+        if (!single_player_mode) {
+            sessionCleanup =
+                    new ChallengerSessionCleanup(challengers, config.getSessionCleanupInterval());
+        }
     }
 
     public boolean isSinglePlayerMode() {
@@ -193,6 +199,9 @@ public class ChallengeRouteHandler {
     }
 
     public void close() {
+        if (sessionCleanup != null) {
+            sessionCleanup.close();
+        }
         if (simulationRoutes != null) {
             simulationRoutes.close();
         }

@@ -2,6 +2,7 @@ package uk.co.compendiumdev.challenge.challengers;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import uk.co.compendiumdev.challenge.CHALLENGE;
@@ -76,7 +77,7 @@ public class Challengers {
             return null;
         }
 
-        ChallengerAuthData challenger = authData.get(challengerGuid);
+        ChallengerAuthData challenger = getAndTouchChallenger(challengerGuid);
 
         //        if(challengerGuid.equals(SINGLE_PLAYER_GUID)){
         //            return SINGLE_PLAYER;
@@ -88,8 +89,8 @@ public class Challengers {
                 final PersistenceResponse response =
                         persistenceLayer.tryToLoadChallenger(this, challengerGuid.trim());
                 if (response.isSuccess()) {
-                    if (authData.containsKey(challengerGuid)) {
-                        challenger = authData.get(challengerGuid);
+                    challenger = getAndTouchChallenger(challengerGuid);
+                    if (challenger != null) {
                         challenger.setState(ChallengerState.LOADED_FROM_PERSISTENCE);
                     }
                 }
@@ -98,6 +99,15 @@ public class Challengers {
         }
 
         return challenger;
+    }
+
+    private ChallengerAuthData getAndTouchChallenger(final String guid) {
+        return authData.computeIfPresent(
+                guid,
+                (key, challenger) -> {
+                    challenger.touch();
+                    return challenger;
+                });
     }
 
     public EntityRelModel getErModel() {
@@ -123,30 +133,38 @@ public class Challengers {
             }
         }
 
-        int deletedDatabases = 0;
+        AtomicInteger deletedChallengers = new AtomicInteger();
+        AtomicInteger deletedDatabases = new AtomicInteger();
         for (String deleteKey : deleteMe) {
-            logger.debug("Purging expired challenger auth: {}", deleteKey);
-            delete(deleteKey);
-            if (erModel != null) {
-                if (erModel.getDatabaseNames().contains(deleteKey)) {
-                    logger.debug("Deleting expired challenger database: {}", deleteKey);
-                    erModel.deleteInstanceDatabase(deleteKey);
-                    deletedDatabases++;
-                }
-            }
+            // Recheck under the same locks as lookup/refresh; a candidate may now be active.
+            authData.computeIfPresent(
+                    deleteKey,
+                    (key, data) -> {
+                        synchronized (data) {
+                            if (data.expiresAt() >= cutOffTime) {
+                                return data;
+                            }
+                            if (erModel != null && erModel.getStore(key) != null) {
+                                erModel.deleteInstanceDatabase(key);
+                                deletedDatabases.incrementAndGet();
+                            }
+                            deletedChallengers.incrementAndGet();
+                            return null;
+                        }
+                    });
         }
         if (erModel != null) {
             logger.info(
                     "Purge complete: purged challengers={}, purged databases={}, current"
                             + " challengers={}, current databases={}",
-                    deleteMe.size(),
-                    deletedDatabases,
+                    deletedChallengers.get(),
+                    deletedDatabases.get(),
                     authData.values().size(),
                     erModel.getDatabaseNames().size());
         } else {
             logger.info(
                     "Purge complete: purged challengers={}, current challengers={}",
-                    deleteMe.size(),
+                    deletedChallengers.get(),
                     authData.values().size());
         }
     }

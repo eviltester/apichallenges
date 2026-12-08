@@ -2,6 +2,9 @@ package uk.co.compendiumdev.challenge;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
+import java.util.Map;
+import org.slf4j.LoggerFactory;
 import uk.co.compendiumdev.challenge.persistence.PersistenceLayer;
 import uk.co.compendiumdev.challenge.practicemodes.shoppingcart.ShoppingCartBugMode;
 import uk.co.compendiumdev.thingifier.core.repository.ThingStoreProviderConfig;
@@ -12,6 +15,9 @@ public class ChallengerConfig {
     public static final String ARG_SIM_SQLITE_MEMORY = "-sim-sqlite-memory";
     public static final String ARG_SIM_SQLITE_DIRECTORY = "-sim-sqlite-directory";
     public static final String DEFAULT_SIM_SQLITE_DIRECTORY = "thingifier-sim-sqlite";
+    public static final String SESSION_CLEANUP_INTERVAL_ENV =
+            "API_CHALLENGES_SESSION_CLEANUP_INTERVAL_MINUTES";
+    private static final Duration DEFAULT_SESSION_CLEANUP_INTERVAL = Duration.ofMinutes(10);
 
     public boolean single_player_mode = true;
     public boolean isAdminApiEnabled = false;
@@ -58,6 +64,32 @@ public class ChallengerConfig {
 
     public ShoppingCartBugMode getShoppingCartBugMode() {
         return shoppingCartBugMode;
+    }
+
+    public Duration getSessionCleanupInterval() {
+        return sessionCleanupInterval(System.getenv());
+    }
+
+    static Duration sessionCleanupInterval(final Map<String, String> environment) {
+        String configured = environment.get(SESSION_CLEANUP_INTERVAL_ENV);
+        if (configured == null) {
+            return DEFAULT_SESSION_CLEANUP_INTERVAL;
+        }
+
+        try {
+            Duration interval = Duration.ofMinutes(Long.parseLong(configured.trim()));
+            if (interval.toMillis() > 0) {
+                return interval;
+            }
+        } catch (IllegalArgumentException | ArithmeticException e) {
+            // Invalid or overflowing intervals use the same default as an absent override.
+        }
+        LoggerFactory.getLogger(ChallengerConfig.class)
+                .warn(
+                        "Invalid {} value '{}'; using 10 minutes",
+                        SESSION_CLEANUP_INTERVAL_ENV,
+                        configured);
+        return DEFAULT_SESSION_CLEANUP_INTERVAL;
     }
 
     public void setToMultiPlayerMode() {
