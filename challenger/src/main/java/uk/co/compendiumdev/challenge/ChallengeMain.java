@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import uk.co.compendiumdev.challenge.apimodel.ChallengeApiModel;
 import uk.co.compendiumdev.challenge.challengers.Challengers;
 import uk.co.compendiumdev.challenge.logging.ApiChallengesLogging;
+import uk.co.compendiumdev.challenge.logging.MemoryDiagnosticsLogger;
 import uk.co.compendiumdev.thingifier.Thingifier;
 import uk.co.compendiumdev.thingifier.adapter.httpserver.MainImplementation;
 import uk.co.compendiumdev.thingifier.adapter.httpserver.ThingifierHttpApiRoutings;
@@ -14,6 +15,7 @@ public class ChallengeMain {
 
     static ChallengeRouteHandler challenger;
     static MainImplementation app;
+    static MemoryDiagnosticsLogger memoryDiagnostics;
 
     public static void main(String[] args) {
 
@@ -153,6 +155,8 @@ public class ChallengeMain {
         app.addBuiltInArgConfiguredHooks();
         challenger.addHooks(restServer);
         app.startHttpServer();
+        memoryDiagnostics =
+                MemoryDiagnosticsLogger.start(challenger.getChallengers(), System.getenv());
     }
 
     public static ChallengeRouteHandler getChallenger() {
@@ -160,6 +164,9 @@ public class ChallengeMain {
     }
 
     public static void stop() {
+        if (memoryDiagnostics != null) {
+            memoryDiagnostics.close();
+        }
         if (challenger != null) {
             challenger.close();
         }
@@ -168,5 +175,6 @@ public class ChallengeMain {
         }
         challenger = null;
         app = null;
+        memoryDiagnostics = null;
     }
 }

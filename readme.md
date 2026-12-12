@@ -138,6 +138,29 @@ the jar directly, set the same environment variable in the launching shell.
 Check memory usage and response times under representative load before reducing
 the heap limit further.
 
+Memory diagnostics are enabled by default and logged at startup and every five
+minutes. They do not force garbage collection. The three log messages report:
+
+- `Memory high-watermark.`: heap used, committed and maximum memory, non-heap
+  memory, direct and mapped buffers, and tracked-memory high-water marks.
+- `Memory diagnostic.`: process RSS, Linux cgroup memory categories, live thread
+  count, and garbage collection activity since the previous sample.
+- `Challenger state snapshot.`: multiplayer mode, in-memory challenger count,
+  and Thingifier instance database count.
+
+Change the interval with a whole number of seconds; values below 30 seconds are
+raised to 30 seconds:
+
+```text
+API_CHALLENGES_MEMORY_LOG_INTERVAL_SECONDS=300
+```
+
+Disable the periodic diagnostics when they are no longer required:
+
+```text
+API_CHALLENGES_MEMORY_LOG=false
+```
+
 ## Railway S3 Persistence
 
 API Challenges can persist multiplayer challenger progress and per-session todo
